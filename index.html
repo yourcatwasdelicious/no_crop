@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fit Photo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Fit Photo">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root { color-scheme: light dark; --bg:#fff; --fg:#111; --mute:#777; --line:#e4e4e4; --acc:#111; --accfg:#fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111; --fg:#f2f2f2; --mute:#999; --line:#2c2c2c; --acc:#f2f2f2; --accfg:#111; } }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.4 -apple-system, system-ui, sans-serif;
+         padding: calc(env(safe-area-inset-top) + 20px) calc(env(safe-area-inset-right) + 18px) calc(env(safe-area-inset-bottom) + 28px) calc(env(safe-area-inset-left) + 18px);
+         max-width: 560px; margin-inline:auto; }
+  h1 { font-size: 22px; margin:0 0 4px; }
+  p.sub { color:var(--mute); margin:0 0 20px; font-size:14px; }
+  .label { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); margin:18px 0 8px; }
+  .seg { display:flex; gap:8px; }
+  .seg button { flex:1; padding:12px 6px; border:1px solid var(--line); background:none; color:var(--fg); border-radius:12px; font:inherit; }
+  .seg button[aria-pressed="true"] { background:var(--acc); color:var(--accfg); border-color:var(--acc); }
+  .btn { display:block; width:100%; padding:16px; border-radius:14px; border:0; background:var(--acc); color:var(--accfg); font:600 17px inherit; font-family:inherit; text-align:center; margin-top:20px; }
+  .btn.ghost { background:none; color:var(--fg); border:1px solid var(--line); margin-top:10px; }
+  .btn[disabled] { opacity:.4; }
+  #file { display:none; }
+  #grid { display:grid; grid-template-columns: repeat(3, 1fr); gap:6px; margin-top:22px; }
+  #grid .cell { aspect-ratio: var(--r, 3/4); background:var(--line); border-radius:4px; overflow:hidden; position:relative; }
+  #grid img { width:100%; height:100%; object-fit:cover; display:block; }
+  #grid .cell.busy::after { content:""; position:absolute; inset:0; background:var(--line); }
+  #status { color:var(--mute); font-size:14px; margin-top:12px; min-height:20px; }
+  #saveLinks a { display:block; padding:10px 0; color:var(--fg); }
+  .hint { color:var(--mute); font-size:13px; margin-top:8px; }
+</style>
+</head>
+<body>
+<h1>Fit Photo</h1>
+<p class="sub">Adds a border so the whole photo fits Instagram. Nothing is cropped, nothing is uploaded.</p>
+
+<div class="label">Frame</div>
+<div class="seg" id="ratio">
+  <button data-w="3" data-h="4" aria-pressed="true">3:4</button>
+  <button data-w="4" data-h="5" aria-pressed="false">4:5</button>
+  <button data-w="1" data-h="1" aria-pressed="false">1:1</button>
+</div>
+<div class="hint">3:4 shows the full photo in the profile grid. 4:5 is the tallest feed post.</div>
+
+<div class="label">Border</div>
+<div class="seg" id="color">
+  <button data-c="#ffffff" aria-pressed="true">White</button>
+  <button data-c="#000000" aria-pressed="false">Black</button>
+</div>
+
+<input id="file" type="file" accept="image/*" multiple>
+<button class="btn" id="pick">Choose photos</button>
+<div id="status"></div>
+<div id="grid"></div>
+<button class="btn" id="save" hidden>Save to photos</button>
+<div id="saveLinks"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+let ratio = {w:3, h:4}, color = '#ffffff';
+let sources = [];      // original File objects
+let results = [];      // {blob, name, url}
+let runId = 0;
+
+function seg(id, fn) {
+  $(id).addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    $(id).querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+    fn(b); if (sources.length) process();
+  });
+}
+seg('#ratio', b => ratio = {w:+b.dataset.w, h:+b.dataset.h});
+seg('#color', b => color = b.dataset.c);
+
+$('#pick').onclick = () => $('#file').click();
+$('#file').onchange = e => { sources = [...e.target.files]; e.target.value = ''; if (sources.length) process(); };
+
+async function load(file) {
+  if (window.createImageBitmap) {
+    try { return await createImageBitmap(file, {imageOrientation: 'from-image'}); } catch (_) {}
+  }
+  return await new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); res(img); };
+    img.onerror = rej; img.src = url;
+  });
+}
+
+async function fit(file) {
+  const img = await load(file);
+  const iw = img.width, ih = img.height;
+  // Frame width 1080, but grow it if the photo is bigger so quality isn't lost (cap 2160).
+  const W = 1080 * (Math.max(iw, ih * ratio.w / ratio.h) > 2160 ? 2 : 1);
+  let fw = W, fh = Math.round(W * ratio.h / ratio.w);
+  const s = Math.min(fw / iw, fh / ih);
+  const dw = Math.round(iw * s), dh = Math.round(ih * s);
+  const c = document.createElement('canvas'); c.width = fw; c.height = fh;
+  const g = c.getContext('2d');
+  g.fillStyle = color; g.fillRect(0, 0, fw, fh);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(img, Math.round((fw - dw) / 2), Math.round((fh - dh) / 2), dw, dh);
+  if (img.close) img.close();
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95));
+  c.width = c.height = 0;
+  return blob;
+}
+
+async function process() {
+  const my = ++runId;
+  results.forEach(r => URL.revokeObjectURL(r.url)); results = [];
+  const grid = $('#grid'); grid.innerHTML = '';
+  grid.style.setProperty('--r', ratio.w + '/' + ratio.h);
+  $('#save').hidden = true; $('#saveLinks').innerHTML = '';
+  for (let i = 0; i < sources.length; i++) {
+    $('#status').textContent = `Processing ${i + 1} of ${sources.length}…`;
+    try {
+      const blob = await fit(sources[i]);
+      if (my !== runId) return;
+      const base = (sources[i].name || 'photo').replace(/\.[^.]+$/, '');
+      const r = {blob, name: `${base}-fit.jpg`, url: URL.createObjectURL(blob)};
+      results.push(r);
+      const cell = document.createElement('div'); cell.className = 'cell';
+      const im = document.createElement('img'); im.src = r.url; cell.append(im); grid.append(cell);
+    } catch (err) {
+      $('#status').textContent = `Couldn't read ${sources[i].name || 'a photo'} (unsupported format?)`;
+    }
+  }
+  if (my !== runId) return;
+  if (results.length) {
+    $('#status').textContent = `${results.length} ready.`;
+    $('#save').hidden = false;
+    $('#save').textContent = results.length > 1 ? `Save ${results.length} photos` : 'Save photo';
+    $('#pick').textContent = 'Choose other photos';
+  }
+}
+
+$('#save').onclick = async () => {
+  const files = results.map(r => new File([r.blob], r.name, {type: 'image/jpeg'}));
+  if (navigator.canShare && navigator.canShare({files})) {
+    try { await navigator.share({files}); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  // Fallback: plain download links (long-press to save on phones without file sharing)
+  const box = $('#saveLinks'); box.innerHTML = '';
+  results.forEach(r => {
+    const a = document.createElement('a'); a.href = r.url; a.download = r.name; a.textContent = '⬇ ' + r.name;
+    box.append(a);
+  });
+  box.firstChild.click();
+};
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
