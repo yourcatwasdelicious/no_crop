@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <style>
   /* Minimal: paper white, black ink, pale cream (602 C, softened) + one sage green accent (soft sage green) */
-  :root { color-scheme: light; --bg:#F7F3DC; --fg:#101820; --mute:#8a7d80; --line:#dcd3b8; --acc:#A8C3A0; --accfg:#101820; }
+  :root { color-scheme: light; --bg:#F7F3DC; --fg:#101820; --mute:#8a7d80; --line:#d3c9a6; --acc:#A8C3A0; --accfg:#101820; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.4 Futura, 'Futura PT', 'Century Gothic', 'Jost', sans-serif;
          padding: calc(env(safe-area-inset-top) + 20px) calc(env(safe-area-inset-right) + 18px) calc(env(safe-area-inset-bottom) + 28px) calc(env(safe-area-inset-left) + 18px);
@@ -27,7 +27,7 @@
   .btn[disabled] { opacity:.4; }
   #file { display:none; }
   #grid { display:grid; grid-template-columns: repeat(3, 1fr); gap:6px; margin-top:22px; }
-  #grid .cell { aspect-ratio: var(--r, 3/4); background:rgba(16,24,32,.05); outline:1px solid var(--line); outline-offset:-1px; border-radius:2px; overflow:hidden; position:relative; }
+  #grid .cell { aspect-ratio: var(--r, 3/4); background:rgba(16,24,32,.05); outline:1px solid rgba(16,24,32,.28); outline-offset:-1px; border-radius:2px; overflow:hidden; position:relative; }
   #grid img { width:100%; height:100%; object-fit:cover; display:block; }
   
   #status { color:var(--mute); font-size:14px; margin-top:12px; min-height:20px; }
