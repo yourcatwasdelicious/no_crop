@@ -28,7 +28,7 @@
   #file { display:none; }
   #grid { display:grid; grid-template-columns: repeat(3, 1fr); gap:6px; margin-top:22px; }
   #grid .cell { aspect-ratio: var(--r, 3/4); background:rgba(16,24,32,.05); outline:1px solid rgba(16,24,32,.28); outline-offset:-1px; border-radius:2px; overflow:hidden; position:relative; }
-  #grid img { width:100%; height:100%; object-fit:cover; display:block; }
+  #grid img, #grid video { width:100%; height:100%; object-fit:cover; display:block; }
   
   #status { color:var(--mute); font-size:14px; margin-top:12px; min-height:20px; }
   #saveLinks a { display:block; padding:10px 0; color:var(--fg); }
@@ -37,7 +37,7 @@
 </head>
 <body>
 <h1>Fit Photo</h1>
-<p class="sub">Adds a border so the whole photo fits Instagram. Nothing is cropped, nothing is uploaded.</p>
+<p class="sub">Adds a border so the whole photo or video fits Instagram. Nothing is cropped, nothing is uploaded.</p>
 
 <div class="label">Frame</div>
 <div class="seg" id="ratio">
@@ -45,7 +45,7 @@
   <button data-w="4" data-h="5" aria-pressed="false">4:5</button>
   <button data-w="1" data-h="1" aria-pressed="false">1:1</button>
 </div>
-<div class="hint">3:4 shows the full photo in the profile grid. 4:5 is the tallest feed post.</div>
+<div class="hint">3:4 shows the full picture in the profile grid. 4:5 is the tallest feed post.</div>
 
 <div class="label">Border</div>
 <div class="seg" id="color">
@@ -53,8 +53,8 @@
   <button data-c="#000000" aria-pressed="false">Black</button>
 </div>
 
-<input id="file" type="file" accept="image/*" multiple>
-<button class="btn" id="pick">Choose photos</button>
+<input id="file" type="file" accept="image/*,video/*" multiple>
+<button class="btn" id="pick">Choose photos or videos</button>
 <div id="status"></div>
 <div id="grid"></div>
 <button class="btn" id="save" hidden>Save to photos</button>
@@ -66,6 +66,7 @@ let ratio = {w:3, h:4}, color = '#ffffff';
 let sources = [];      // original File objects
 let results = [];      // {blob, name, url}
 let runId = 0;
+let conversion = null; // video being converted right now, so a new run can cancel it
 
 function seg(id, fn) {
   $(id).addEventListener('click', e => {
@@ -110,37 +111,105 @@ async function fit(file) {
   return blob;
 }
 
+const isVideo = f => f.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name || '');
+
+// Re-encodes the video on the device, frame by frame, with the border drawn in. Sound is kept.
+async function fitVideo(file, onProgress, isStale) {
+  if (!window.VideoEncoder || !window.VideoDecoder) throw new Error('this browser is too old for video');
+  const MB = await import('./mediabunny.js');
+  const input = new MB.Input({source: new MB.BlobSource(file), formats: MB.ALL_FORMATS});
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track) throw new Error('no video found in it');
+    const W = 1080, H = Math.round(W * ratio.h / ratio.w), bg = color;
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d', {alpha: false});
+    g.imageSmoothingQuality = 'high';
+    const output = new MB.Output({format: new MB.Mp4OutputFormat({fastStart: 'in-memory'}), target: new MB.BufferTarget()});
+    const conv = await MB.Conversion.init({
+      input, output, tracks: 'primary',
+      video: {
+        codec: 'avc', quality: MB.QUALITY_VERY_HIGH, forceTranscode: true, allowTransformationMetadata: false,
+        processedWidth: W, processedHeight: H,
+        process: f => {
+          const s = Math.min(W / f.displayWidth, H / f.displayHeight);
+          const dw = Math.round(f.displayWidth * s), dh = Math.round(f.displayHeight * s);
+          g.fillStyle = bg; g.fillRect(0, 0, W, H);
+          f.draw(g, Math.round((W - dw) / 2), Math.round((H - dh) / 2), dw, dh);
+          return c;
+        },
+      },
+      audio: {codec: 'aac'},
+    });
+    if (isStale()) return null;
+    if (!conv.isValid || !conv.utilizedTracks.some(t => t.type === 'video')) throw new Error('this browser can\'t convert this video format');
+    const lostSound = conv.discardedTracks.some(d => d.track.type === 'audio') && !conv.utilizedTracks.some(t => t.type === 'audio');
+    conv.onProgress = onProgress;
+    conversion = conv;
+    try { await conv.execute(); } finally { if (conversion === conv) conversion = null; }
+    c.width = c.height = 0;
+    return {blob: new Blob([output.target.buffer], {type: 'video/mp4'}), lostSound};
+  } finally { input.dispose(); }
+}
+
+// Phones pause the page when the screen sleeps, which would stall a long video.
+async function keepAwake() {
+  try { return await navigator.wakeLock.request('screen'); } catch (_) { return null; }
+}
+
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
 async function process() {
-  const my = ++runId;
+  const my = ++runId, stale = () => my !== runId;
+  if (conversion) conversion.cancel().catch(() => {});
   results.forEach(r => URL.revokeObjectURL(r.url)); results = [];
   const grid = $('#grid'); grid.innerHTML = '';
   grid.style.setProperty('--r', ratio.w + '/' + ratio.h);
   $('#save').hidden = true; $('#saveLinks').innerHTML = '';
-  for (let i = 0; i < sources.length; i++) {
-    $('#status').textContent = `Processing ${i + 1} of ${sources.length}…`;
-    try {
-      const blob = await fit(sources[i]);
-      if (my !== runId) return;
-      const base = (sources[i].name || 'photo').replace(/\.[^.]+$/, '');
-      const r = {blob, name: `${base}-fit.jpg`, url: URL.createObjectURL(blob)};
-      results.push(r);
-      const cell = document.createElement('div'); cell.className = 'cell';
-      const im = document.createElement('img'); im.src = r.url; cell.append(im); grid.append(cell);
-    } catch (err) {
-      $('#status').textContent = `Couldn't read ${sources[i].name || 'a photo'} (unsupported format?)`;
+  const problems = [];
+  const lock = sources.some(isVideo) ? await keepAwake() : null;
+  try {
+    for (let i = 0; i < sources.length; i++) {
+      if (stale()) return;
+      const file = sources[i], video = isVideo(file);
+      const step = `Processing ${i + 1} of ${sources.length}…`;
+      $('#status').textContent = step;
+      try {
+        let blob;
+        if (video) {
+          const out = await fitVideo(file, p => { if (!stale()) $('#status').textContent = `${step} ${Math.floor(p * 100)}%`; }, stale);
+          if (stale()) return;
+          blob = out.blob;
+          if (out.lostSound) problems.push(`${file.name || 'A video'} has no sound: this browser can't convert its audio.`);
+        } else blob = await fit(file);
+        if (stale()) return;
+        const base = (file.name || (video ? 'video' : 'photo')).replace(/\.[^.]+$/, '');
+        const r = {blob, video, name: `${base}-fit.${video ? 'mp4' : 'jpg'}`, url: URL.createObjectURL(blob)};
+        results.push(r);
+        const cell = document.createElement('div'); cell.className = 'cell';
+        const el = document.createElement(video ? 'video' : 'img');
+        if (video) { el.muted = el.loop = el.autoplay = el.playsInline = true; }
+        el.src = r.url; cell.append(el); grid.append(cell);
+      } catch (err) {
+        if (stale()) return;
+        console.error(err);
+        problems.push(`Couldn't read ${file.name || (video ? 'a video' : 'a photo')} (${video && err.message || 'unsupported format?'}).`);
+      }
     }
-  }
-  if (my !== runId) return;
+  } finally { if (lock) lock.release().catch(() => {}); }
+  if (stale()) return;
+  $('#status').textContent = [results.length ? `${results.length} ready.` : '', ...problems].filter(Boolean).join(' ');
   if (results.length) {
-    $('#status').textContent = `${results.length} ready.`;
+    const v = results.filter(r => r.video).length, p = results.length - v;
     $('#save').hidden = false;
-    $('#save').textContent = results.length > 1 ? `Save ${results.length} photos` : 'Save photo';
-    $('#pick').textContent = 'Choose other photos';
+    $('#save').textContent = results.length === 1 ? (v ? 'Save video' : 'Save photo')
+      : 'Save ' + [p && count(p, 'photo'), v && count(v, 'video')].filter(Boolean).join(' and ');
+    $('#pick').textContent = 'Choose others';
   }
 }
 
 $('#save').onclick = async () => {
-  const files = results.map(r => new File([r.blob], r.name, {type: 'image/jpeg'}));
+  const files = results.map(r => new File([r.blob], r.name, {type: r.blob.type}));
   if (navigator.canShare && navigator.canShare({files})) {
     try { await navigator.share({files}); return; }
     catch (e) { if (e.name === 'AbortError') return; }
